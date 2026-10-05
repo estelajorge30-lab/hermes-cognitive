@@ -10,7 +10,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, embeddings, llm, paths
+from . import __version__, cli_memory, embeddings, jobs, llm, paths
 from .tasks import AUX_TASKS
 
 
@@ -29,6 +29,7 @@ def setup(parser: argparse.ArgumentParser) -> None:
     test = subs.add_parser("llm-test", help="Una llamada real por el selector de Hermes para verificar el ruteo")
     test.add_argument("--task", default="cognitive_processor", choices=[t.key for t in AUX_TASKS])
     subs.add_parser("embeddings", help="Verifica Ollama y el modelo de embeddings")
+    cli_memory.setup(subs)
 
 
 def dispatch(args: argparse.Namespace) -> int:
@@ -38,10 +39,11 @@ def dispatch(args: argparse.Namespace) -> int:
         "import": _import,
         "llm-test": _llm_test,
         "embeddings": _embeddings,
+        **cli_memory.HANDLERS,
     }
     handler = handlers.get(getattr(args, "cog_command", None))
     if handler is None:
-        print("Uso: hermes cog {status,ledger,import,llm-test,embeddings}")
+        print("Uso: hermes cog {" + ",".join(handlers) + "}")
         return 1
     return handler(args) or 0
 
@@ -83,6 +85,19 @@ def _status(_args) -> int:
     print(f"  ledger       {store.ledger.count()} eventos, {sessions} sesiones")
     for row in kinds:
         print(f"    {row['kind']:<28}{row['n']}")
+    memory = {name: store.conn.execute(sql).fetchone()[0] for name, sql in (
+        ("threads", "SELECT COUNT(*) FROM threads WHERE status != 'MERGED'"),
+        ("episodios", "SELECT COUNT(*) FROM episodes WHERE status != 'superseded'"),
+        ("items", "SELECT COUNT(*) FROM memory_items WHERE status != 'superseded'"),
+        ("pendientes abiertos", "SELECT COUNT(*) FROM memory_items WHERE status = 'open'"),
+        ("entidades", "SELECT COUNT(*) FROM entities"),
+        ("aristas", "SELECT COUNT(*) FROM edges WHERE valid_to IS NULL"),
+        ("embeddings", "SELECT COUNT(*) FROM embeddings"),
+        ("turnos sin procesar", "SELECT COUNT(*) FROM turn_annotations WHERE processed_at IS NULL"),
+    )}
+    print("Memoria  " + " · ".join(f"{v} {k}" for k, v in memory.items()))
+    queue_state = jobs.counts(store.conn)
+    print("Cola     " + (" · ".join(f"{v} {k}" for k, v in sorted(queue_state.items())) or "vacía"))
     print("Modelos (selector de Hermes, `hermes model` → modelos auxiliares)")
     for key, shown in _aux_routing():
         print(f"  {key:<22}{shown}")
@@ -139,6 +154,11 @@ def _import(args) -> int:
     store = _store()
     try:
         report = import_state_db(store, source, dry_run=args.dry_run)
+        if not args.dry_run:
+            from .perception import backfill
+            queued = backfill(store.conn)
+            print(f"Anotados {queued['annotated']} turnos; {queued['queued']} sesiones en cola "
+                  "(`hermes cog process` para procesarlas ahora)")
     finally:
         store.close()
     verb = "Se importarían" if report.dry_run else "Importados"

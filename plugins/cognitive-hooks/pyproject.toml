@@ -1,0 +1,8 @@
+[project]
+name = "cognitive-hooks"
+version = "0.1.0"
+requires-python = ">=3.11"
+# Búsqueda vectorial (F1.10). numpy ya está fijado en el uv.lock de Hermes; PM lo admite con esa versión.
+dependencies = [
+    "numpy>=2.4,<3",
+]
