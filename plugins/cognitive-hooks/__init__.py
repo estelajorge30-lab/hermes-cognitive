@@ -17,8 +17,12 @@ _SRC = Path(__file__).resolve().parents[2] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from hermes_cognitive import cli, llm  # noqa: E402
+from hermes_cognitive import cli, llm, runtime  # noqa: E402
 from hermes_cognitive.tasks import AUX_TASKS  # noqa: E402
+
+
+def _on_post_api_request(**kwargs):
+    runtime.record_api_request(**kwargs)
 
 
 def register(ctx):
@@ -27,6 +31,7 @@ def register(ctx):
             task.key, display_name=task.display_name, description=task.description, defaults=dict(task.defaults),
         )
     llm.bind(ctx.llm)
+    ctx.register_hook("post_api_request", _on_post_api_request)
     ctx.register_cli_command(
         "cog", help="Entidad cognitiva: estado, ledger, importación, modelos y embeddings",
         setup_fn=cli.setup, handler_fn=cli.dispatch,

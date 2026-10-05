@@ -6,6 +6,7 @@ from helpers import TempHomeTest
 
 from agent.memory_manager import MemoryManager
 
+from hermes_cognitive import runtime
 from hermes_cognitive.ledger import BLOB_THRESHOLD
 from hermes_cognitive.provider import CognitiveProvider
 from hermes_cognitive.store import open_for_home
@@ -80,6 +81,22 @@ class ProviderE2ETest(TempHomeTest):
         rows, verified = self._events()
         self.assertTrue(verified.ok)
         self.assertGreaterEqual(verified.blobs_checked, 1)
+
+    def test_turn_records_the_model_hermes_actually_called(self):
+        provider = CognitiveProvider()
+        provider.initialize("s-4", hermes_home=str(self.home), agent_context="primary")
+        provider.on_turn_start(1, "hola")
+        for _ in range(2):  # un turno con una herramienta = dos llamadas a la API
+            runtime.record_api_request(session_id="s-4", provider="openai-codex", model="gpt-6-luna",
+                                       response_model="gpt-6-luna-2026-09", usage={"input_tokens": 10, "output_tokens": 4})
+        provider.sync_turn("hola", "chau", session_id="s-4")
+        provider.shutdown()
+        rows, _ = self._events()
+        turn = next(r for r in rows if r["kind"] == "turn")
+        api = json.loads(turn["payload"])["api"]
+        self.assertEqual((turn["provider"], turn["model"]), ("openai-codex", "gpt-6-luna-2026-09"))
+        self.assertEqual((api["calls"], api["usage"]["input_tokens"]), (2, 20))
+        self.assertEqual(runtime.take_turn("s-4"), {})
 
     def test_turn_metadata_survives_overlapping_turns(self):
         provider = CognitiveProvider()

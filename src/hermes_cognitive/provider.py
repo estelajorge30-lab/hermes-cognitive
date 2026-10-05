@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from agent.memory_provider import MemoryProvider, spawn_context_thread
 
-from . import embeddings, paths
+from . import embeddings, paths, runtime
 from .capture import turn_payload
 from .store import Store, open_for_home
 
@@ -137,12 +137,18 @@ class CognitiveProvider(MemoryProvider):
             return
         turn = self._turn_meta(user_content)
         author = turn.pop("author", None) or (turn_author or None)
-        model = turn.pop("model", None)
-        turn_index = turn.pop("turn_index", None)
-        payload = turn_payload(user_content, assistant_content, messages, turn)
         session = session_id or self._session_id
+        api = runtime.take_turn(session)
+        model = api.get("response_model") or api.get("model") or turn.pop("model", None)
+        turn.pop("model", None)
+        turn_index = turn.pop("turn_index", None)
+        if api:
+            turn["api"] = {"calls": api.get("api_calls"), "requested_model": api.get("model"),
+                           "usage": api.get("usage") or {}}
+        payload = turn_payload(user_content, assistant_content, messages, turn)
         self._writer.submit(lambda store: store.ledger.append(
-            "turn", "turn", payload, session_id=session, turn_index=turn_index, author=author, model=model,
+            "turn", "turn", payload, session_id=session, turn_index=turn_index, author=author,
+            model=model, provider=api.get("provider"),
         ))
 
     def on_memory_write(self, action: str, target: str, content: str,
@@ -196,7 +202,8 @@ class CognitiveProvider(MemoryProvider):
     def save_config(self, values: Dict[str, Any], hermes_home: str) -> None:
         embeddings.save_config(values, hermes_home)
 
-    def get_status_config(self) -> Dict[str, Any]:
+    def get_status_config(self, provider_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        # `hermes memory status` lo llama sin initialize(): el home sale del perfil activo.
         return {"data": str(paths.db_path(self._home)), **embeddings.load_config(self._home)}
 
 
