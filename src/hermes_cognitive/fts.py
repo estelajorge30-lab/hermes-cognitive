@@ -8,10 +8,14 @@ from .textutil import fts_query
 
 
 def upsert(conn: sqlite3.Connection, owner_type: str, owner_id: str, text: str) -> None:
-    conn.execute("DELETE FROM memory_fts WHERE owner_id = ?", (owner_id,))
+    row = conn.execute("SELECT fts_rowid FROM fts_docs WHERE owner_id = ?", (owner_id,)).fetchone()
+    if row:
+        conn.execute("DELETE FROM memory_fts WHERE rowid = ?", (row["fts_rowid"],))
+        conn.execute("DELETE FROM fts_docs WHERE owner_id = ?", (owner_id,))
     if text and text.strip():
-        conn.execute("INSERT INTO memory_fts (owner_type, owner_id, text) VALUES (?, ?, ?)",
-                     (owner_type, owner_id, text))
+        cur = conn.execute("INSERT INTO memory_fts (owner_type, owner_id, text) VALUES (?, ?, ?)",
+                           (owner_type, owner_id, text))
+        conn.execute("INSERT INTO fts_docs (owner_id, fts_rowid) VALUES (?, ?)", (owner_id, cur.lastrowid))
 
 
 def search(conn: sqlite3.Connection, query: str, *, limit: int = 50, owner_types: tuple = ()) -> list[tuple]:

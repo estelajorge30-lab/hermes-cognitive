@@ -46,8 +46,13 @@ def process_session(store: Store, session_id: Optional[str], *, final: bool) -> 
         if not llm.is_bound():
             raise ResourceUnavailable("ctx.llm no disponible en este proceso")
         out, result = processor.process(inp)
-        report = consolidation.apply(conn, store.agent_id, inp, out, created_by=CREATED_BY,
-                                     model=result.model, provider=result.provider)
+        try:
+            report = consolidation.apply(conn, store.agent_id, inp, out, created_by=CREATED_BY,
+                                         model=result.model, provider=result.provider)
+        except consolidation.StaleInput as exc:
+            logger.info("cognitive: %s; se descarta este resultado", exc)
+            totals["llm_calls"] += 1
+            continue
         summary = {k: v for k, v in asdict(report).items() if k != "to_embed"}
         store.ledger.append("cognition", "processed", {
             "task": result.task, "turns": [t.seq for t in inp.new_turns], "report": summary,
@@ -88,7 +93,8 @@ def drain(store: Store, hermes_home: Optional[str], *, max_jobs: int = 50, kinds
         if job is None:
             break
         try:
-            outcome = run_job(store, job, hermes_home)
+            with jobs.Heartbeat(str(store.path), job["id"]):
+                outcome = run_job(store, job, hermes_home)
             jobs.complete(store.conn, job["id"])
             results.append({"job": job["id"], "kind": job["kind"], "ok": True, **outcome})
         except ResourceUnavailable as exc:

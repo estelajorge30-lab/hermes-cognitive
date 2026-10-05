@@ -14,7 +14,10 @@ from typing import Optional
 
 from .storage.db import utc_now
 
-LEASE_SECONDS = 600
+# Lease corto + renovación mientras el trabajo corre (``Heartbeat``): si el proceso muere a mitad
+# de una llamada LLM, otro lo retoma en minutos y no en horas.
+LEASE_SECONDS = 120
+RENEW_EVERY_SECONDS = 30
 MAX_ATTEMPTS = 3
 
 
@@ -77,6 +80,38 @@ def fail(conn: sqlite3.Connection, job_id: int, error: str, *, retry: bool = Tru
         "UPDATE cog_jobs SET status = ?, last_error = ?, lease_until = NULL, updated_at = ? WHERE id = ?",
         ("failed" if final else "pending", error[:2000], utc_now(), job_id),
     )
+
+
+def renew(conn: sqlite3.Connection, job_id: int) -> None:
+    conn.execute("UPDATE cog_jobs SET lease_until = ?, updated_at = ? WHERE id = ? AND status = 'running'",
+                 (_later(LEASE_SECONDS), utc_now(), job_id))
+
+
+class Heartbeat:
+    """Renueva el lease de un trabajo desde otro hilo (con su propia conexión) mientras corre."""
+
+    def __init__(self, db_path: str, job_id: int):
+        import threading
+        self._db_path, self._job_id = db_path, job_id
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name=f"cog-job-{job_id}-heartbeat", daemon=True)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        self._thread.join(2)
+
+    def _run(self) -> None:
+        from .storage.db import connect
+        conn = connect(self._db_path)
+        try:
+            while not self._stop.wait(RENEW_EVERY_SECONDS):
+                renew(conn, self._job_id)
+        finally:
+            conn.close()
 
 
 def release(conn: sqlite3.Connection, job_id: int) -> None:

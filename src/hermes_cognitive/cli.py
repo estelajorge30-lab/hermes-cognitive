@@ -96,6 +96,7 @@ def _status(_args) -> int:
         ("turnos sin procesar", "SELECT COUNT(*) FROM turn_annotations WHERE processed_at IS NULL"),
     )}
     print("Memoria  " + " · ".join(f"{v} {k}" for k, v in memory.items()))
+    print("Costo    " + _cognition_cost(store.conn))
     queue_state = jobs.counts(store.conn)
     print("Cola     " + (" · ".join(f"{v} {k}" for k, v in sorted(queue_state.items())) or "vacía"))
     print("Modelos (selector de Hermes, `hermes model` → modelos auxiliares)")
@@ -107,6 +108,20 @@ def _status(_args) -> int:
     print(f"Embeddings     {emb['backend']} · {emb['model']} · {state}")
     store.close()
     return 0
+
+
+def _cognition_cost(conn) -> str:
+    """F1.14: llamadas del procesador por turno no trivial, y tokens gastados en pensar."""
+    turns = conn.execute("SELECT COUNT(*) FROM turn_annotations WHERE salience != 'skip'").fetchone()[0]
+    calls, tokens_in, tokens_out = 0, 0, 0
+    for row in conn.execute("SELECT payload FROM events WHERE kind = 'processed'"):
+        usage = json.loads(row["payload"]).get("usage") or {}
+        calls += 1
+        tokens_in += usage.get("input_tokens") or 0
+        tokens_out += usage.get("output_tokens") or 0
+    ratio = f"{calls / turns:.2f}" if turns else "—"
+    return (f"{calls} llamadas del procesador para {turns} turnos no triviales ({ratio} por turno; "
+            f"objetivo ≤ 1) · {tokens_in} tokens de entrada, {tokens_out} de salida")
 
 
 def _ledger(args) -> int:

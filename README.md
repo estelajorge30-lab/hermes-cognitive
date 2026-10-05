@@ -4,7 +4,24 @@ Entidad cognitiva persistente sobre [Hermes Agent](https://github.com/NousResear
 Diseño: *Arquitectura de Entidad Cognitiva Persistente sobre Hermes Agent*. Plan:
 *Plan de Implementación — Entidad Cognitiva sobre Hermes* (ambos en `~/Downloads`).
 
-Estado: **Fase 0 (cimientos)**.
+Estado: **Fase 1 (MVP cognitivo)** — la entidad registra, organiza y recuerda.
+
+## Qué hace hoy
+
+1. Cada turno queda en el ledger inmutable y se anota sin LLM: *salience* (skip / light / deep)
+   y probabilidad de fin de episodio, de sesión y de cambio de thread
+2. Cuando termina un tramo (cambio de tema, varios turnos acumulados, fin de sesión), un trabajo
+   de fondo hace **una** llamada por la tarea `cognitive_processor`: episodios, threads, items
+   (decisiones, pendientes, preferencias…), entidades y relaciones
+3. La consolidación lo guarda con procedencia, actualiza el grafo y el estado de los threads
+   (ACTIVE → DORMANT → REOPENED), y encola los embeddings (`bge-m3`)
+4. Antes de cada turno, `prefetch` busca (léxico + vectores + grafo) y entiende la intención:
+   "¿dónde estábamos con X?" devuelve lo decidido y lo pendiente del thread
+5. El modelo tiene `cog_recall` y `cog_threads` para buscar por su cuenta, también "como se
+   sabía" en una fecha (`as_of`)
+
+La cola es durable: si un `hermes -z` termina a mitad de un trabajo, el lease vence y otro proceso
+lo retoma; la consolidación descarta resultados de turnos que ya procesó otro proceso.
 
 ## Cómo está armado
 
@@ -51,6 +68,16 @@ hermes -p cognitivo-dev cog ledger tail -n 20
 hermes -p cognitivo-dev cog import --source ~/.hermes/state.db
 hermes -p cognitivo-dev cog llm-test --task cognitive_processor
 hermes -p cognitivo-dev cog embeddings
+
+hermes -p cognitivo-dev cog process [--backfill] [--embed-all]   # drena la cola ahora
+hermes -p cognitivo-dev cog threads
+hermes -p cognitivo-dev cog episodes -n 10
+hermes -p cognitivo-dev cog show <id>                           # con su evidencia en el ledger
+hermes -p cognitivo-dev cog context "¿Dónde estábamos con X?"   # lo que inyectaría el prefetch
+hermes -p cognitivo-dev cog recall "qué decidimos sobre Y" --as-of 2026-12-01
+hermes -p cognitivo-dev cog reprocess <session_id>
+
+scripts/bench.sh --system oracle --episodes 10000   # extractor perfecto + recuperación real
 ```
 
 ## Tareas en el selector de modelos

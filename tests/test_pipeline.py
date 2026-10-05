@@ -201,6 +201,18 @@ class PipelineTest(TempHomeTest):
         listed = json.loads(tools.handle("cog_threads", {"status": "all"}, hermes_home=str(self.home)))
         self.assertEqual(len(listed["threads"]), 2)
 
+    def test_two_processes_on_the_same_turns_do_not_duplicate_memory(self):
+        from hermes_cognitive import consolidation, processor
+        self._first_session()
+        inp_a = processor.build_input(self.conn, "s1", final=True)
+        inp_b = processor.build_input(self.conn, "s1", final=True)  # otro proceso leyó lo mismo
+        out = normalize(first_session([t.seq for t in inp_a.new_turns], ""), inp_a)
+        consolidation.apply(self.conn, self.store.agent_id, inp_a, out, created_by="llm:test", model="m", provider="p")
+        with self.assertRaises(consolidation.StaleInput):
+            consolidation.apply(self.conn, self.store.agent_id, inp_b, normalize(first_session(
+                [t.seq for t in inp_b.new_turns], ""), inp_b), created_by="llm:test", model="m", provider="p")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM episodes").fetchone()[0], 3)
+
     def test_without_llm_the_job_waits_instead_of_failing(self):
         llm.bind(None)
         self._first_session()

@@ -20,6 +20,10 @@ from .storage.db import utc_now
 from .textutil import clip, normalize
 
 
+class StaleInput(RuntimeError):
+    """Los turnos de este tramo ya los consolidó otro proceso."""
+
+
 @dataclass
 class ConsolidationReport:
     episodes_new: int = 0
@@ -32,12 +36,19 @@ class ConsolidationReport:
     edges: int = 0
     turns: int = 0
     to_embed: list = field(default_factory=list)
+    thread_refs: dict = field(default_factory=dict)  # ref del procesador ("nuevo:x", "T1") -> thread_id
 
 
 def apply(conn: sqlite3.Connection, agent_id: str, inp: ProcessorInput, out: dict, *, created_by: str,
           model: Optional[str] = None, provider: Optional[str] = None) -> ConsolidationReport:
     conn.execute("BEGIN IMMEDIATE")
     try:
+        # Si otro proceso consolidó estos turnos mientras este pensaba, no se duplica la memoria.
+        marks = ", ".join("?" for _ in inp.new_turns)
+        done = conn.execute(f"SELECT COUNT(*) FROM turn_annotations WHERE processed_at IS NOT NULL AND event_id IN ({marks})",
+                            [t.event_id for t in inp.new_turns]).fetchone()[0]
+        if done:
+            raise StaleInput(f"{done} de {len(inp.new_turns)} turnos ya fueron procesados por otro proceso")
         report = _apply(conn, agent_id, inp, out, created_by=created_by, model=model, provider=provider)
         if report.to_embed:
             jobs.enqueue(conn, "embed", {"owners": report.to_embed})
@@ -65,6 +76,7 @@ def _apply(conn, agent_id, inp: ProcessorInput, out: dict, *, created_by, model,
         segs = [s for s in out["segments"] if any(t["ref"] == nt["ref"] for t in s["threads"])]
         evidence = events_for([q for s in segs for q in s["turns"]])
         ref_to_thread[nt["ref"]] = _new_thread(conn, prov, nt["title"], nt["summary"], evidence, report)
+    report.thread_refs = dict(ref_to_thread)
 
     # 2. episodios
     episode_ids, primary_thread = [], []

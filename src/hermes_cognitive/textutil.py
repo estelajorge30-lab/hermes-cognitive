@@ -27,7 +27,8 @@ def normalize(text: str) -> str:
 
 def tokens(text: str, *, drop_stopwords: bool = True, min_len: int = 2) -> list[str]:
     words = _WORD.findall(normalize(text))
-    return [w for w in words if len(w) >= min_len and not (drop_stopwords and w in STOPWORDS)]
+    # Los números se conservan aunque sean de una cifra ("etapa 2", "versión 3").
+    return [w for w in words if (len(w) >= min_len or w.isdigit()) and not (drop_stopwords and w in STOPWORDS)]
 
 
 def fts_query(text: str, limit: int = 12) -> str:

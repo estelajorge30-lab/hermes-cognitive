@@ -18,7 +18,7 @@ from typing import Optional
 
 from . import embeddings, fts, graph, llm, threads, vectors
 from .storage.db import utc_now
-from .textutil import clip, normalize
+from .textutil import clip, normalize, tokens
 
 INTENTS = {
     "status": r"(donde estabamos|en que quedamos|como vamos con|como va (lo de|el|la)|retom|sigamos con|seguimos con|"
@@ -32,6 +32,9 @@ _INTENTS = {name: re.compile(p) for name, p in INTENTS.items()}
 WEIGHTS = {"lex": 0.4, "vec": 0.4, "graph": 0.15, "recency": 0.1, "importance": 0.05, "confidence": 0.05}
 RECENCY_HALF_LIFE_DAYS = 120
 MIN_CONTEXT_SCORE = 0.2  # por debajo, mejor no inyectar nada que inyectar ruido
+GRAPH_EXPANSION = 120    # episodios por entidades mencionadas, los más recientes
+THREAD_EXPANSION = 40    # items recientes de cada thread que coincide
+TITLE_WEIGHT = 0.8       # peso del calce título-consulta al elegir thread
 
 
 @dataclass
@@ -102,9 +105,16 @@ class Retriever:
         return False
 
     def mentioned_entities(self, query: str) -> list[str]:
+        """Entidades nombradas en la consulta. El FTS preselecciona candidatas (no se recorren todas
+        las entidades de años de historia) y una regex de palabra completa confirma."""
         text = f" {normalize(query)} "
+        candidates = [oid for _, oid, _ in fts.search(self.conn, query, limit=40, owner_types=("entity",))]
+        if not candidates:
+            return []
         found = []
-        for row in self.conn.execute("SELECT entity_id, norm_name, aliases FROM entities"):
+        marks = ", ".join("?" for _ in candidates)
+        for row in self.conn.execute(f"SELECT entity_id, norm_name, aliases FROM entities WHERE entity_id IN ({marks})",
+                                     candidates):
             names = [row["norm_name"], *[normalize(a) for a in json.loads(row["aliases"] or "[]")]]
             if any(len(n) >= 3 and re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", text) for n in names):
                 found.append(row["entity_id"])
@@ -131,28 +141,41 @@ class Retriever:
                                                              owner_types=owner_types + ("thread",)):
                 feat(owner_type, owner_id, "vec", min(1.0, max(0.0, (cos - 0.3) / 0.5)))
 
+        # Grafo: episodios que mencionan entidades de la consulta (los más recientes primero) y sus items.
         entities = self.mentioned_entities(query)
-        for edge in graph.neighbors(self.conn, entities, relations=("MENTIONS",), as_of=as_of):
-            _, episode_id = graph.other_end(edge, edge["target_id"])
+        episode_ids = [graph.other_end(e, e["target_id"])[1] for e in graph.neighbors(
+            self.conn, entities, relations=("MENTIONS",), as_of=as_of, limit=GRAPH_EXPANSION)]
+        for episode_id in episode_ids:
             feat("episode", episode_id, "graph", 1.0)
-            for item in self.conn.execute("SELECT item_id FROM memory_items WHERE episode_id = ?", (episode_id,)):
+        if episode_ids:
+            marks = ", ".join("?" for _ in episode_ids)
+            for item in self.conn.execute(f"SELECT item_id FROM memory_items WHERE episode_id IN ({marks})", episode_ids):
                 feat("item", item["item_id"], "graph", 0.6)
 
-        # Lo que pertenece a los threads que más coinciden sube un poco.
+        # Lo que pertenece a los threads que más coinciden sube un poco. Acotado a lo más reciente:
+        # un thread de años puede tener miles de items y el costo por consulta no debe crecer con él.
         thread_scores = {oid: f.get("lex", 0) * 0.5 + f.get("vec", 0) * 0.5
                          for (ot, oid), f in features.items() if ot == "thread"}
         for thread_id, s in sorted(thread_scores.items(), key=lambda kv: -kv[1])[:2]:
             if s < 0.3:
                 continue
-            for item in self.conn.execute("SELECT item_id FROM memory_items WHERE thread_id = ?", (thread_id,)):
+            sql = "SELECT item_id FROM memory_items WHERE thread_id = ?"
+            params: list = [thread_id]
+            if as_of:
+                sql += " AND occurred_at <= ?"
+                params.append(as_of)
+            for item in self.conn.execute(sql + " ORDER BY occurred_at DESC LIMIT ?", params + [THREAD_EXPANSION]):
                 feat("item", item["item_id"], "graph", 0.4 * s)
 
         ref = _parse(as_of) if as_of else datetime.now(timezone.utc)
         weights = dict(WEIGHTS) if qvec else {**WEIGHTS, "lex": 0.7, "vec": 0.0}
+        # Primero un puntaje barato (sin leer filas); solo los mejores candidatos se leen y puntúan completo.
+        candidates = sorted(
+            ((key, f) for key, f in features.items() if key[0] in owner_types),
+            key=lambda kv: -sum(weights[n] * kv[1].get(n, 0.0) for n in ("lex", "vec", "graph")),
+        )[: max(k * 8, 40)]
         hits = []
-        for (owner_type, owner_id), f in features.items():
-            if owner_type not in owner_types:
-                continue
+        for (owner_type, owner_id), f in candidates:
             row = self._row(owner_type, owner_id)
             if not row or not self._visible(owner_type, row, as_of, exclude_session):
                 continue
@@ -200,6 +223,17 @@ class Retriever:
                 tid = row["thread_id"] if row else None
             if tid:
                 scores[tid] = scores.get(tid, 0) + 0.25 * hit.score
+        # Cuánto calza el título con lo que se pregunta: entre threads parecidos ("memoria y embeddings"
+        # vs. "embeddings y memoria (etapa 2)"), gana el que la consulta nombra mejor, no el que tiene
+        # más items con palabras sueltas en común.
+        query_tokens = set(tokens(query))
+        for tid in list(scores):
+            row = self.conn.execute("SELECT title FROM threads WHERE thread_id = ?", (tid,)).fetchone()
+            title_tokens = set(tokens(row["title"])) if row else set()
+            common = len(title_tokens & query_tokens)
+            if common:
+                precision, recall = common / len(title_tokens), common / max(1, len(query_tokens))
+                scores[tid] += TITLE_WEIGHT * 2 * precision * recall / (precision + recall)
         out = []
         for tid, s in sorted(scores.items(), key=lambda kv: -kv[1]):
             tid = threads.resolve(self.conn, tid)
@@ -254,7 +288,11 @@ class Retriever:
                     continue
                 status = self.thread_status(thread_row["thread_id"])
                 lines.extend(_format_status(status))
-                shown.update(d["item_id"] for d in status["decided"] + status["pending"])
+                shown_items = status["decided"] + status["pending"]
+                shown.update(d["item_id"] for d in shown_items)
+                shown.update(d["episode_id"] for d in shown_items if d.get("episode_id"))
+                if status["last_episode"]:
+                    shown.add(status["last_episode"]["episode_id"])
                 count += 1 + len(status["decided"]) + len(status["pending"])
         hits = [h for h in self.search(query, k=8, exclude_session=session_id)
                 if h.owner_id not in shown and h.score >= MIN_CONTEXT_SCORE][:6]

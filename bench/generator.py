@@ -81,10 +81,15 @@ class Life:
 
     def _make_threads(self) -> None:
         n = max(8, self.n_episodes // 120)
+        used: dict = {}
         for i in range(n):
             domain = self.rng.choice(list(DOMAINS))
             concepts = self.rng.sample(DOMAINS[domain], k=min(2, len(DOMAINS[domain])))
-            title = f"{domain}: {concepts[0]}" + (f" y {concepts[1]}" if len(concepts) > 1 else "")
+            # Títulos únicos: la misma pareja de conceptos (en cualquier orden) es otra etapa del tema.
+            key = (domain, frozenset(concepts))
+            used[key] = used.get(key, 0) + 1
+            stage = f" (etapa {used[key]})" if used[key] > 1 else ""
+            title = f"{domain}: {concepts[0]}" + (f" y {concepts[1]}" if len(concepts) > 1 else "") + stage
             self.threads.append(Thread(f"TH{i:03d}", title, domain, concepts,
                                        start_day=self.rng.randint(0, max(1, self.days - 30))))
 
@@ -96,11 +101,17 @@ class Life:
         schedule = []
         per_thread = max(3, self.n_episodes // len(self.threads))
         for thread in self.threads:
-            day = thread.start_day
+            # Los episodios del thread se reparten en lo que queda de la vida: ritmo normal de días
+            # con silencios largos ocasionales (dormancia), sin apilarse al final.
+            span = max(1, self.days - 1 - thread.start_day)
+            mean_gap = span / per_thread
+            day = float(thread.start_day)
             for k in range(per_thread):
-                gap = self.rng.choice([1, 2, 3, 7]) if self.rng.random() > 0.08 else self.rng.randint(60, 240)
+                gap = self.rng.expovariate(1 / mean_gap)
+                if self.rng.random() < 0.05:
+                    gap += self.rng.uniform(45, 120)
                 day = min(self.days - 1, day + gap)
-                schedule.append((day, self.rng.random(), thread, k))
+                schedule.append((int(day), self.rng.random(), thread, k))
         schedule.sort(key=lambda item: (item[0], item[1]))
         schedule = schedule[: self.n_episodes]
 
@@ -187,7 +198,8 @@ class Life:
             fix = self._turn(ts + timedelta(minutes=6), f"Corrijo: no fue el {wrong}, fue el {right}.",
                              "Corregido.", {**tags, "corrects": first["turn_id"]})
             self.false_memories.append({"concept": concept, "wrong": wrong, "right": right,
-                                        "false_turn": first["turn_id"], "correction_turn": fix["turn_id"]})
+                                        "false_turn": first["turn_id"], "correction_turn": fix["turn_id"],
+                                        "correction_ts": fix["ts"]})
             turns.extend([first, fix])
         thread.episodes.append({"episode_id": episode_id, "ts": turns[0]["ts"], "concept": concept,
                                 "turn_ids": [t["turn_id"] for t in turns], "reopening": reopening})
@@ -239,7 +251,8 @@ class Life:
 
     def questions(self) -> list:
         qs: list = []
-        end = (EPOCH + timedelta(days=self.days)).isoformat().replace("+00:00", "Z")
+        last_ts = max(t["ts"] for s in self.sessions for t in s["turns"])
+        end = (datetime.fromisoformat(last_ts.replace("Z", "+00:00")) + timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
         for thread in self.threads:
             if thread.decisions:
                 last = thread.decisions[-1]
@@ -281,8 +294,10 @@ class Life:
                        "evidence": [dep["decision_turn"]], "as_of": end})
         for fm in self.false_memories:
             qs.append({"type": "false_memory", "question": f"¿Qué día fue la revisión de {fm['concept']}?",
-                       "expected": fm["right"], "must_not": fm["wrong"],
-                       "evidence": [fm["correction_turn"]], "as_of": end})
+                       "expected": fm["right"], "must_not": fm["wrong"], "evidence": [fm["correction_turn"]],
+                       # Se pregunta justo después de corregir: más tarde puede haber otra revisión del mismo tema.
+                       "as_of": (datetime.fromisoformat(fm["correction_ts"].replace("Z", "+00:00"))
+                                 + timedelta(minutes=1)).isoformat().replace("+00:00", "Z")})
         for c in self.commitments:
             if c["fired_turn"]:
                 qs.append({"type": "prospective", "trigger_turn": c["fired_turn"],

@@ -47,9 +47,10 @@ def assess(user_text: str, assistant_text: str = "", tool_calls: int = 0) -> Sal
     user = (user_text or "").strip()
     if not user or user.startswith("/") or TRIVIAL.match(user):
         return Salience("skip", ["trivial"])
-    text = normalize(user + " " + (assistant_text or ""))
-    reasons = [name for name, pattern in _DEEP.items() if pattern.search(normalize(user)) or
-               (name in ("decision", "conclusion", "pending") and pattern.search(text))]
+    user_norm = normalize(user)
+    both = user_norm + " " + normalize(assistant_text or "")
+    reasons = [name for name, pattern in _DEEP.items() if pattern.search(user_norm) or
+               (name in ("decision", "conclusion", "pending") and pattern.search(both))]
     if len(user) >= LONG_MESSAGE:
         reasons.append("long")
     if tool_calls and len(assistant_text or "") > 200:

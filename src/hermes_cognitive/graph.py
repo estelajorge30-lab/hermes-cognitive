@@ -48,7 +48,7 @@ def neighbors(conn: sqlite3.Connection, node_ids: Iterable[str], *, relations: O
         params += [as_of, as_of]
     else:
         sql += " AND valid_to IS NULL"
-    return conn.execute(sql + " LIMIT ?", params + [limit]).fetchall()
+    return conn.execute(sql + " ORDER BY valid_from DESC LIMIT ?", params + [limit]).fetchall()
 
 
 def other_end(edge: sqlite3.Row, node_id: str) -> tuple[str, str]:
