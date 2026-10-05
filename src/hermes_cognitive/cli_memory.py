@@ -32,6 +32,9 @@ def setup(subs) -> None:
     rep = subs.add_parser("reprocess", help="Reprocesa una sesión (la segmentación anterior queda como superseded)")
     rep.add_argument("session_id")
     subs.add_parser("maintain", help="Mantenimiento de threads (DORMANT por inactividad)")
+    bench = subs.add_parser("bench-llm", help="Calidad del procesador real sobre sesiones sintéticas (gasta llamadas)")
+    bench.add_argument("--sessions", type=int, default=6)
+    bench.add_argument("--seed", type=int, default=3)
 
 
 def _open():
@@ -190,5 +193,16 @@ def _maintain(_args) -> int:
     return 0
 
 
-HANDLERS = {"process": _process, "threads": _threads, "episodes": _episodes, "show": _show, "recall": _recall,
+def _bench_llm(args) -> int:
+    import sys
+    from pathlib import Path
+    bench_dir = Path(__file__).resolve().parents[2] / "bench"
+    if str(bench_dir) not in sys.path:
+        sys.path.insert(0, str(bench_dir))
+    import llm_sample
+    print(json.dumps(llm_sample.run(sessions=args.sessions, seed=args.seed), ensure_ascii=False, indent=2))
+    return 0
+
+
+HANDLERS = {"bench-llm": _bench_llm, "process": _process, "threads": _threads, "episodes": _episodes, "show": _show, "recall": _recall,
             "context": _context, "reprocess": _reprocess, "maintain": _maintain}

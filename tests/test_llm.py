@@ -47,6 +47,22 @@ class LlmAdapterTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             llm.complete_structured("otra_cosa", instructions="x", text="y")
 
+    def test_a_hung_call_is_cut_by_the_wall_clock_guard(self):
+        import threading
+        from unittest import mock
+        release = threading.Event()
+
+        class HangingFacade:
+            def complete_structured(self, **kwargs):
+                release.wait(5)  # simula un stream que no avanza
+                return _Result()
+
+        llm.bind(HangingFacade())
+        with mock.patch.object(llm, "_guard_seconds", return_value=0.2):
+            with self.assertRaises(llm.LlmTimeout):
+                llm.complete_structured("cognitive_processor", instructions="x", text="y")
+        release.set()
+
     def test_routes_through_task_and_reports_what_hermes_resolved(self):
         facade = _FakeFacade()
         llm.bind(facade)
