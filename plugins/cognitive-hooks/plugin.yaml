@@ -1,0 +1,5 @@
+name: cognitive-hooks
+version: 0.1.0
+description: "Entidad cognitiva: tareas auxiliares en el selector de modelos, ctx.llm y comando `hermes cog`"
+author: Jorge Estela
+provides_hooks: []
